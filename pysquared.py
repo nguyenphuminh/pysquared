@@ -698,3 +698,14 @@ class PySquared:
                 return ret.value
         
         raise Exception(f"Unknown expression type: {node.type}")
+
+if __name__ == "__main__":
+    import sys
+
+    input_path = sys.argv[-1]
+
+    with open(input_path, "r") as f:
+        runtime = PySquared()
+        tokens = runtime.tokenize(f.read())
+        ast = runtime.parse(tokens)
+        runtime.interpret(ast)

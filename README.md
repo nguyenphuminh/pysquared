@@ -16,7 +16,7 @@ PySquared only implements a subset of Python:
 
 There is a small example in `test.py` which you can run with:
 ```sh
-python test.py
+python pysquared.py test.py
 ```
 
 ## Copyrights and License

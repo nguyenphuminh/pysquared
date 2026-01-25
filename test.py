@@ -1,6 +1,3 @@
-from pysquared import PySquared
-
-code = """
 def add(a, b):
     return a + b
 
@@ -27,9 +24,3 @@ while i < 5:
 
 print("Fibonacci of 10:")
 print(fibonacci(10))
-"""
-
-runtime = PySquared()
-tokens = runtime.tokenize(code)
-ast = runtime.parse(tokens)
-runtime.interpret(ast)
