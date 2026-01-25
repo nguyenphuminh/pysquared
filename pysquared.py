@@ -46,21 +46,11 @@ class PySquared:
     def tokenize(self, input_str: str) -> List[Token]:
         """Tokenize code string into a list of token objects iteratively"""
 
+        # Output - list of tokens
         tokens = []
-        
-        # Stores identifier or number values
-        temp = ""
-        
-        # A flag used to record string type (' or ")
-        string_type = ""
-        
-        # A flag used to record comments
-        is_comment = False
-        
-        # Variable to record current line num, used for errors
+        # Variables to record current line num, used for errors
         current_line = 1
         column = 1
-        
         # Track indentation
         indent_stack = [0]
         line_start = True
@@ -69,21 +59,10 @@ class PySquared:
         # Read tokens
         pointer = 0
         while pointer < len(input_str):
-            prev_char = input_str[pointer - 1] if pointer > 0 else ""
             char = input_str[pointer]
             
             # Handle new line
             if char == "\n":
-                # End comment
-                if is_comment:
-                    is_comment = False
-                    current_line += 1
-                    column = 1
-                    line_start = True
-                    current_indent = 0
-                    pointer += 1
-                    continue
-
                 current_line += 1
                 column = 1
                 line_start = True
@@ -95,116 +74,93 @@ class PySquared:
             if line_start and char == " ":
                 current_indent += 1
                 pointer += 1
+                column += 1
                 continue
             
             # Check for indent/dedent when we hit first non-whitespace
             if line_start and char not in [" ", "\n", "#"]:
                 line_start = False
                 
-                # Generate INDENT/DEDENT tokens
                 if current_indent > indent_stack[-1]:
                     indent_stack.append(current_indent)
-                    tokens.append(Token(
-                        type="indent",
-                        value="INDENT",
-                        line=current_line,
-                        col=1
-                    ))
+                    tokens.append(Token(type="indent", value="INDENT", line=current_line, col=column))
                 elif current_indent < indent_stack[-1]:
+                    # Check if current_indent matches ANY level in the stack
+                    if current_indent not in indent_stack:
+                        raise Exception(
+                            f"IndentationError: unindent does not match any outer indentation level at line {current_line}"
+                        )
+                    
+                    # Pop until we reach the matching level
                     while len(indent_stack) > 1 and current_indent < indent_stack[-1]:
                         indent_stack.pop()
-                        tokens.append(Token(
-                            type="dedent",
-                            value="DEDENT",
-                            line=current_line,
-                            col=1
-                        ))
+                        tokens.append(Token(type="dedent", value="DEDENT", line=current_line, col=1))
             
-            # Handle comments
-            if is_comment:
-                pointer += 1
-                column += 1
-                continue
-            
-            # Handle strings
-            if string_type != "":
-                # Check for single quote end
-                if char == string_type and prev_char != "\\":
-                    # Reset flag
-                    string_type = ""
-                    # Push token
-                    tokens.append(Token(
-                        type="string",
-                        value=temp,
-                        line=current_line,
-                        col=column
-                    ))
-                    # Reset temp value
-                    temp = ""
-                    pointer += 1
-                    column += 1
-                    continue
-                # Or else we will push into temp
-                else:
-                    temp += char
-                    pointer += 1
-                    column += 1
-                    continue
-            
-            # Comments
+            # Handle comments - consume until newline
             if char == "#":
-                is_comment = True
-                pointer += 1
-                column += 1
-                continue
-
-            # Strings - single quotes
-            if char in ["\"", "'"]:
-                string_type = char
-                pointer += 1
-                column += 1
+                while pointer < len(input_str) and input_str[pointer] != "\n":
+                    pointer += 1
+                    column += 1
                 continue
             
-            # Numbers
+            # Handle strings - consume until closing quote
+            if char in ["\"", "'"]:
+                quote_type = char
+                start = pointer + 1
+                start_col = column
+                pointer += 1
+                column += 1
+                
+                while pointer < len(input_str):
+                    if input_str[pointer] == quote_type:
+                        # Count consecutive backslashes before the quote
+                        num_backslashes = 0
+                        check_pos = pointer - 1
+                        while check_pos >= start and input_str[check_pos] == "\\":
+                            num_backslashes += 1
+                            check_pos -= 1
+                        
+                        # If even number of backslashes (including 0), quote is not escaped
+                        if num_backslashes % 2 == 0:
+                            # String complete
+                            tokens.append(Token(
+                                type="string",
+                                value=input_str[start:pointer],
+                                line=current_line,
+                                col=start_col
+                            ))
+                            pointer += 1
+                            column += 1
+                            break
+                    
+                    pointer += 1
+                    column += 1
+                
+                continue
+            
+            # Handle numbers - consume until not a digit
             if char.isdigit():
-                temp += char
+                start = pointer
+                start_col = column
                 
-                # Continue reading number
-                p = pointer + 1
-                while p < len(input_str):
-                    c = input_str[p]
-
-                    # Valid number characters
-                    if c.isdigit():
-                        temp += c
-                        p += 1
-                    else:
-                        break
+                while pointer < len(input_str) and input_str[pointer].isdigit():
+                    pointer += 1
+                    column += 1
                 
-                # Push token
                 tokens.append(Token(
                     type="number",
-                    value=temp,
+                    value=input_str[start:pointer],
                     line=current_line,
-                    col=column
+                    col=start_col
                 ))
-                # Reset temp value
-                temp = ""
-                column += (p - pointer)
-                pointer = p
                 continue
             
-            # Operators - check multi-character first
+            # Handle operators - check multi-character first, index from operators dict
             found_operator = False
             for op_len in [2, 1]:
                 op = input_str[pointer:pointer+op_len]
                 if op in self.operators:
-                    tokens.append(Token(
-                        type="operator",
-                        value=op,
-                        line=current_line,
-                        col=column
-                    ))
+                    tokens.append(Token(type="operator", value=op, line=current_line, col=column))
                     pointer += op_len
                     column += op_len
                     found_operator = True
@@ -213,46 +169,29 @@ class PySquared:
             if found_operator:
                 continue
             
-            # Delimiters
+            # Handle delimiters - check in delimiter dict
             if char in self.delimiters:
-                tokens.append(Token(
-                    type="delimiter",
-                    value=char,
-                    line=current_line,
-                    col=column
-                ))
+                tokens.append(Token(type="delimiter", value=char, line=current_line, col=column))
                 pointer += 1
                 column += 1
                 continue
             
-            # Identifiers and keywords
+            # Handle identifiers and keywords
             if char.isalpha() or char == "_":
-                temp += char
+                start = pointer
+                start_col = column
                 
-                # Continue reading identifier
-                p = pointer + 1
-                while p < len(input_str):
-                    c = input_str[p]
+                while pointer < len(input_str):
+                    c = input_str[pointer]
                     if c.isalnum() or c == "_":
-                        temp += c
-                        p += 1
+                        pointer += 1
+                        column += 1
                     else:
                         break
                 
-                # Check if it's a keyword
-                token_type = "keyword" if temp in self.keywords else "identifier"
-                
-                # Push token
-                tokens.append(Token(
-                    type=token_type,
-                    value=temp,
-                    line=current_line,
-                    col=column
-                ))
-                # Reset temp value
-                temp = ""
-                column += (p - pointer)
-                pointer = p
+                value = input_str[start:pointer]
+                token_type = "keyword" if value in self.keywords else "identifier"
+                tokens.append(Token(type=token_type, value=value, line=current_line, col=start_col))
                 continue
             
             # Skip whitespace
@@ -261,7 +200,7 @@ class PySquared:
                 column += 1
                 continue
             
-            # Unknown character - skip
+            # Unknown character - errors
             raise Exception(
                 f"Unexpected character \"{char}\" at line {current_line}, column {column}"
             )
@@ -269,12 +208,7 @@ class PySquared:
         # Handle remaining dedents at end of file
         while len(indent_stack) > 1:
             indent_stack.pop()
-            tokens.append(Token(
-                type="dedent",
-                value="DEDENT",
-                line=current_line,
-                col=column
-            ))
+            tokens.append(Token(type="dedent", value="DEDENT", line=current_line, col=column))
 
         return tokens
 
