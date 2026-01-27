@@ -2,15 +2,24 @@
 
 PySquared is a Python interpreter written in Python itself just for fun and educational purposes.
 
+## Usage
+
+1. Clone this repo, also install another Python runtime if you have not already.
+2. Run this in your console to run your Python file:
+```sh
+python pysquared.py path/to/file.py
+```
+
 ## What it supports
 
-PySquared only implements a subset of Python:
+PySquared (currently) only implements a subset of Python:
 
-* Data types: Boolean through `True` and `False`, number as int only, and string literals.
+* Data types: Booleans through `True` and `False`, numbers as ints only, and string literals.
 * Conditionals: `if` and `else` only.
 * Loops: `while` only.
 * Functions: `def` and `return`.
 * Operators: `+`, `-`, `*`, `//`, `==`, `<`, `>`, `=`.
+* Built-in functions: `print` only.
 
 ## Example
 

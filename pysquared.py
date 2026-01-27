@@ -176,7 +176,7 @@ class PySquared:
                 column += 1
                 continue
             
-            # Handle identifiers and keywords
+            # Handle identifiers and keywords - consume until not a valid identifier name
             if char.isalpha() or char == "_":
                 start = pointer
                 start_col = column
@@ -565,19 +565,18 @@ class PySquared:
     def interpret(self, ast: List[Node]) -> None:
         """Interpret and execute the AST"""
         # Global environment for variables and functions
-        self.globals = {}
-        self.functions = {}
+        globals = {}
         
         # Execute each statement
         for node in ast:
-            self.execute(node, self.globals)
+            self.execute(node, globals)
     
     def execute(self, node: Node, env: Dict[str, Any]) -> Any:
         """Execute a statement node"""
         
         # Function definition
         if node.type == "func_def":
-            self.functions[node.name] = node
+            env[node.name] = node
             return None
         
         # Assignment
@@ -641,24 +640,25 @@ class PySquared:
             left = self.evaluate(node.left, env)
             right = self.evaluate(node.right, env)
             
-            if node.operator == "+":
-                return left + right
-            elif node.operator == "-":
-                return left - right
-            elif node.operator == "*":
-                return left * right
-            elif node.operator == "//":
-                if right == 0:
-                    raise Exception(f"Division by zero at line {node.line}")
-                return left // right
-            elif node.operator == "==":
-                return left == right
-            elif node.operator == "<":
-                return left < right
-            elif node.operator == ">":
-                return left > right
-            else:
-                raise Exception(f"Unknown operator: {node.operator}")
+            try:
+                if node.operator == "+":
+                    return left + right
+                elif node.operator == "-":
+                    return left - right
+                elif node.operator == "*":
+                    return left * right
+                elif node.operator == "//":
+                    if right == 0:
+                        raise Exception(f"Division by zero at line {node.line}")
+                    return left // right
+                elif node.operator == "==":
+                    return left == right
+                elif node.operator == "<":
+                    return left < right
+                elif node.operator == ">":
+                    return left > right
+            except TypeError:
+                raise Exception(f"Type mismatch for operator {node.operator} at line {node.line}")
         
         # Function call
         if node.type == "call":
@@ -672,10 +672,14 @@ class PySquared:
                 return None
             
             # User-defined function
-            if node.name not in self.functions:
+            if node.name not in env:
                 raise Exception(f"Undefined function: {node.name} at line {node.line}")
             
-            func = self.functions[node.name]
+            # Check if identifier is not a function
+            func = env[node.name]
+
+            if not func.type == "func_def":
+                raise Exception(f"Cannot call {node.name}: not a function at line {node.line}")
             
             # Check argument count
             if len(node.args) != len(func.params):
