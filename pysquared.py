@@ -4,7 +4,7 @@ from typing import List, Literal, Optional, Any, Dict
 @dataclass
 class Token:
     """Token info"""
-    type: Literal["keyword", "identifier", "number", "string", "operator", "delimiter", "indent", "dedent"]
+    type: Literal["keyword", "identifier", "number", "string", "operator", "delimiter", "newline", "indent", "dedent"]
     value: str
     line: int
     col: int
@@ -12,7 +12,7 @@ class Token:
 @dataclass
 class Node:
     """AST node info"""
-    type: str  # "func_def", "if", "while", "return", "assign", "binop", "call", "number", "string", "identifier", "boolean"
+    type: str  # "func_def", "if", "while", "return", "assign", "binop", "compare", "unary", "call", "number", "string", "identifier", "boolean"
     value: Any = None
     name: str = ""
     
@@ -36,12 +36,37 @@ class ReturnException(Exception):
     def __init__(self, value):
         self.value = value
 
+class Env:
+    """One scope: its own variables plus a link to the scope it was defined in"""
+    def __init__(self, parent=None, local_names=()):
+        self.vars = {}
+        self.parent = parent
+        self.local_names = local_names
+
+    def get(self, name, line):
+        env = self
+        while env is not None:
+            if name in env.vars:
+                return env.vars[name]
+            if name in env.local_names:
+                raise Exception(f"Local variable {name} used before assignment at line {line}")
+            env = env.parent
+        raise Exception(f"Undefined name: {name} at line {line}")
+
+class Function:
+    """A function value: its code plus the scope it was defined in"""
+    def __init__(self, node, env, local_names):
+        self.node = node
+        self.env = env
+        self.local_names = local_names
+
 class PySquared:
     """PySquared class containing tokenizer, parser, and interpreter"""
     def __init__(self):
         self.keywords = { "if", "else", "while", "def", "return", "True", "False" }
         self.operators = { "+", "-", "*", "//", "==", "<", ">", "=" }
         self.delimiters = { "(", ")", ",", ":" }
+        self.escapes = { "n": "\n", "t": "\t", "r": "\r", "\\": "\\", "\"": "\"", "'": "'" }
     
     def tokenize(self, input_str: str) -> List[Token]:
         """Tokenize code string into a list of token objects iteratively"""
@@ -51,10 +76,13 @@ class PySquared:
         # Variables to record current line num, used for errors
         current_line = 1
         column = 1
-        # Track indentation
-        indent_stack = [0]
+        # Track indentation as (width with 8-wide tabs, number of characters)
+        # Both must agree, so mixing tabs and spaces inconsistently is an error like in Python
+        indent_stack = [(0, 0)]
         line_start = True
-        current_indent = 0
+        current_indent = (0, 0)
+        # Track open parentheses, newlines inside them don't end a statement
+        paren_depth = 0
         
         # Read tokens
         pointer = 0
@@ -63,16 +91,22 @@ class PySquared:
             
             # Handle new line
             if char == "\n":
+                # End the statement, unless inside parentheses or on a blank/comment line
+                if paren_depth == 0 and tokens and tokens[-1].type not in ("newline", "indent", "dedent"):
+                    tokens.append(Token(type="newline", value="NEWLINE", line=current_line, col=column))
                 current_line += 1
                 column = 1
-                line_start = True
-                current_indent = 0
+                line_start = paren_depth == 0
+                current_indent = (0, 0)
                 pointer += 1
                 continue
             
             # Handle indentation at start of line
-            if line_start and char == " ":
-                current_indent += 1
+            if line_start and char in [" ", "\t"]:
+                width, count = current_indent
+                # A tab moves to the next multiple of 8
+                width = (width // 8 + 1) * 8 if char == "\t" else width + 1
+                current_indent = (width, count + 1)
                 pointer += 1
                 column += 1
                 continue
@@ -81,18 +115,18 @@ class PySquared:
             if line_start and char not in [" ", "\n", "#"]:
                 line_start = False
                 
-                if current_indent > indent_stack[-1]:
+                if current_indent[0] > indent_stack[-1][0] and current_indent[1] > indent_stack[-1][1]:
                     indent_stack.append(current_indent)
                     tokens.append(Token(type="indent", value="INDENT", line=current_line, col=column))
-                elif current_indent < indent_stack[-1]:
+                elif current_indent != indent_stack[-1]:
                     # Check if current_indent matches ANY level in the stack
                     if current_indent not in indent_stack:
                         raise Exception(
-                            f"IndentationError: unindent does not match any outer indentation level at line {current_line}"
+                            f"IndentationError: indentation does not match any outer level at line {current_line}"
                         )
                     
                     # Pop until we reach the matching level
-                    while len(indent_stack) > 1 and current_indent < indent_stack[-1]:
+                    while current_indent != indent_stack[-1]:
                         indent_stack.pop()
                         tokens.append(Token(type="dedent", value="DEDENT", line=current_line, col=1))
             
@@ -106,50 +140,61 @@ class PySquared:
             # Handle strings - consume until closing quote
             if char in ["\"", "'"]:
                 quote_type = char
-                start = pointer + 1
+                start = pointer
                 start_col = column
+                chars = []
                 pointer += 1
-                column += 1
                 
-                while pointer < len(input_str):
-                    if input_str[pointer] == quote_type:
-                        # Count consecutive backslashes before the quote
-                        num_backslashes = 0
-                        check_pos = pointer - 1
-                        while check_pos >= start and input_str[check_pos] == "\\":
-                            num_backslashes += 1
-                            check_pos -= 1
-                        
-                        # If even number of backslashes (including 0), quote is not escaped
-                        if num_backslashes % 2 == 0:
-                            # String complete
-                            tokens.append(Token(
-                                type="string",
-                                value=input_str[start:pointer],
-                                line=current_line,
-                                col=start_col
-                            ))
-                            pointer += 1
-                            column += 1
-                            break
+                while True:
+                    # Must be closed before the line ends
+                    if pointer >= len(input_str) or input_str[pointer] == "\n":
+                        raise Exception(f"Unterminated string at line {current_line}")
                     
-                    pointer += 1
-                    column += 1
+                    c = input_str[pointer]
+                    
+                    # String complete
+                    if c == quote_type:
+                        pointer += 1
+                        break
+                    
+                    if c == "\\":
+                        # Escape sequence - a backslash and the character after it
+                        escape = input_str[pointer + 1:pointer + 2]
+                        if escape not in self.escapes:
+                            raise Exception(f"Unsupported escape sequence in string at line {current_line}")
+                        chars.append(self.escapes[escape])
+                        pointer += 2
+                    else:
+                        chars.append(c)
+                        pointer += 1
                 
+                column += pointer - start
+                tokens.append(Token(
+                    type="string",
+                    value="".join(chars),
+                    line=current_line,
+                    col=start_col
+                ))
                 continue
             
-            # Handle numbers - consume until not a digit
-            if char.isdigit():
+            # Handle numbers - consume until not a digit (ASCII only)
+            if char.isascii() and char.isdigit():
                 start = pointer
                 start_col = column
                 
-                while pointer < len(input_str) and input_str[pointer].isdigit():
+                while pointer < len(input_str) and input_str[pointer].isascii() and input_str[pointer].isdigit():
                     pointer += 1
                     column += 1
                 
+                value = input_str[start:pointer]
+                
+                # Leading zeros are only allowed if every digit is zero, like 0 or 00
+                if value[0] == "0" and value.strip("0"):
+                    raise Exception(f"Leading zeros in number at line {current_line}")
+                
                 tokens.append(Token(
                     type="number",
-                    value=input_str[start:pointer],
+                    value=value,
                     line=current_line,
                     col=start_col
                 ))
@@ -171,19 +216,23 @@ class PySquared:
             
             # Handle delimiters - check in delimiter dict
             if char in self.delimiters:
+                if char == "(":
+                    paren_depth += 1
+                elif char == ")":
+                    paren_depth = max(0, paren_depth - 1)
                 tokens.append(Token(type="delimiter", value=char, line=current_line, col=column))
                 pointer += 1
                 column += 1
                 continue
             
-            # Handle identifiers and keywords - consume until not a valid identifier name
-            if char.isalpha() or char == "_":
+            # Handle identifiers and keywords - consume until not a valid identifier name (ASCII only)
+            if char.isascii() and (char.isalpha() or char == "_"):
                 start = pointer
                 start_col = column
                 
                 while pointer < len(input_str):
                     c = input_str[pointer]
-                    if c.isalnum() or c == "_":
+                    if c.isascii() and (c.isalnum() or c == "_"):
                         pointer += 1
                         column += 1
                     else:
@@ -205,6 +254,10 @@ class PySquared:
                 f"Unexpected character \"{char}\" at line {current_line}, column {column}"
             )
         
+        # The last line may not end with "\n"
+        if tokens and tokens[-1].type not in ("newline", "indent", "dedent"):
+            tokens.append(Token(type="newline", value="NEWLINE", line=current_line, col=column))
+        
         # Handle remaining dedents at end of file
         while len(indent_stack) > 1:
             indent_stack.pop()
@@ -216,6 +269,8 @@ class PySquared:
         """Parse tokens into AST"""
         self.tokens = tokens
         self.pos = 0
+        # How many function bodies we are inside, used to reject stray returns
+        self.func_depth = 0
         
         statements = []
         while self.current():
@@ -230,6 +285,11 @@ class PySquared:
         if self.pos < len(self.tokens):
             return self.tokens[self.pos]
         return None
+    
+    def at_delimiter(self, value: str) -> bool:
+        """Check if current token is this delimiter, not a string with the same text"""
+        token = self.current()
+        return token is not None and token.type == "delimiter" and token.value == value
     
     def peek(self, offset: int = 1) -> Optional[Token]:
         """Look ahead at next token(s)"""
@@ -281,18 +341,21 @@ class PySquared:
         
         # Return statement
         if token.type == "keyword" and token.value == "return":
-            return self.parse_return()
+            stmt = self.parse_return()
+            self.expect("newline")
+            return stmt
         
         # Assignment or expression
         if token.type == "identifier":
             # Check if it's an assignment
             next_token = self.peek()
             if next_token and next_token.type == "operator" and next_token.value == "=":
-                return self.parse_assignment()
+                stmt = self.parse_assignment()
             else:
                 # Just an expression (like a function call)
-                expr = self.parse_expression()
-                return expr
+                stmt = self.parse_expression()
+            self.expect("newline")
+            return stmt
         
         raise Exception(f"Unexpected token at line {token.line}: {token.value}")
     
@@ -305,24 +368,30 @@ class PySquared:
         
         # Parse parameters
         params = []
-        while self.current() and self.current().value != ")":
+        while self.current() and not self.at_delimiter(")"):
             param = self.expect("identifier")
+            if param.value in params:
+                raise Exception(f"Duplicate parameter {param.value} at line {param.line}")
             params.append(param.value)
             
-            if self.current() and self.current().value == ",":
-                self.advance()
+            # Parameters must be separated by commas, a trailing one is allowed
+            if not self.at_delimiter(")"):
+                self.expect("delimiter", ",")
         
         self.expect("delimiter", ")")
         self.expect("delimiter", ":")
+        self.expect("newline")
         self.expect("indent")
         
         # Parse body
+        self.func_depth += 1
         body = []
         while self.current() and self.current().type != "dedent":
             stmt = self.parse_statement()
             if stmt:
                 body.append(stmt)
         
+        self.func_depth -= 1
         self.expect("dedent")
         
         return Node(
@@ -339,6 +408,7 @@ class PySquared:
         if_token = self.expect("keyword", "if")
         condition = self.parse_expression()
         self.expect("delimiter", ":")
+        self.expect("newline")
         self.expect("indent")
         
         # Parse if body
@@ -355,6 +425,7 @@ class PySquared:
         if self.current() and self.current().type == "keyword" and self.current().value == "else":
             self.advance()
             self.expect("delimiter", ":")
+            self.expect("newline")
             self.expect("indent")
             
             while self.current() and self.current().type != "dedent":
@@ -378,6 +449,7 @@ class PySquared:
         while_token = self.expect("keyword", "while")
         condition = self.parse_expression()
         self.expect("delimiter", ":")
+        self.expect("newline")
         self.expect("indent")
         
         # Parse body
@@ -398,9 +470,14 @@ class PySquared:
         )
     
     def parse_return(self) -> Node:
-        """Parse return statement: return expression"""
+        """Parse return statement: return [expression]"""
         return_token = self.expect("keyword", "return")
-        value = self.parse_expression()
+        if self.func_depth == 0:
+            raise Exception(f"\"return\" outside function at line {return_token.line}")
+        
+        value = None
+        if self.current() and self.current().type != "newline":
+            value = self.parse_expression()
         
         return Node(
             type="return",
@@ -428,22 +505,25 @@ class PySquared:
         return self.parse_comparison()
     
     def parse_comparison(self) -> Node:
-        """Parse comparison operators: ==, <, >"""
-        left = self.parse_term()
+        """Parse comparison operators, can be chained: ==, <, >"""
+        operands = [self.parse_term()]
+        operators = []
         
         while self.current() and self.current().type == "operator" and self.current().value in ["==", "<", ">"]:
-            op_token = self.advance()
-            right = self.parse_term()
-            left = Node(
-                type="binop",
-                left=left,
-                operator=op_token.value,
-                right=right,
-                line=op_token.line,
-                col=op_token.col
-            )
+            operators.append(self.advance())
+            operands.append(self.parse_term())
         
-        return left
+        # No comparison, just a normal expression
+        if not operators:
+            return operands[0]
+        
+        return Node(
+            type="compare",
+            value=operators,
+            args=operands,
+            line=operators[0].line,
+            col=operators[0].col
+        )
     
     def parse_term(self) -> Node:
         """Parse addition and subtraction: +, -"""
@@ -465,11 +545,11 @@ class PySquared:
     
     def parse_factor(self) -> Node:
         """Parse multiplication and division: *, //"""
-        left = self.parse_primary()
+        left = self.parse_unary()
         
         while self.current() and self.current().type == "operator" and self.current().value in ["*", "//"]:
             op_token = self.advance()
-            right = self.parse_primary()
+            right = self.parse_unary()
             left = Node(
                 type="binop",
                 left=left,
@@ -480,6 +560,23 @@ class PySquared:
             )
         
         return left
+    
+    def parse_unary(self) -> Node:
+        """Parse unary operators: -, +"""
+        token = self.current()
+        
+        if token and token.type == "operator" and token.value in ["-", "+"]:
+            self.advance()
+            # Recursive so they can be stacked, like --x
+            return Node(
+                type="unary",
+                operator=token.value,
+                right=self.parse_unary(),
+                line=token.line,
+                col=token.col
+            )
+        
+        return self.parse_primary()
     
     def parse_primary(self) -> Node:
         """Parse primary expressions: numbers, strings, identifiers, function calls, parentheses"""
@@ -529,11 +626,12 @@ class PySquared:
                 
                 # Parse arguments
                 args = []
-                while self.current() and self.current().value != ")":
+                while self.current() and not self.at_delimiter(")"):
                     args.append(self.parse_expression())
                     
-                    if self.current() and self.current().value == ",":
-                        self.advance()
+                    # Arguments must be separated by commas, a trailing one is allowed
+                    if not self.at_delimiter(")"):
+                        self.expect("delimiter", ",")
                 
                 self.expect("delimiter", ")")
                 
@@ -564,25 +662,44 @@ class PySquared:
 
     def interpret(self, ast: List[Node]) -> None:
         """Interpret and execute the AST"""
+        # Outermost scope for built-ins, so programs can shadow them like in Python
+        builtins = Env()
+        builtins.vars["print"] = print
+        
         # Global environment for variables and functions
-        globals = {}
+        globals = Env(builtins)
         
         # Execute each statement
         for node in ast:
             self.execute(node, globals)
     
-    def execute(self, node: Node, env: Dict[str, Any]) -> Any:
+    def find_local_names(self, func: Node) -> set:
+        """Every name a function binds: params, assignments, nested defs"""
+        names = set(func.params)
+
+        def visit(stmts):
+            for stmt in stmts:
+                if stmt.type in ("assign", "func_def"):
+                    names.add(stmt.name)  # don't enter nested function bodies
+                elif stmt.type in ("if", "while"):
+                    visit(stmt.body)
+                    visit(stmt.else_body)
+
+        visit(func.body)
+        return names
+
+    def execute(self, node: Node, env: Env) -> Any:
         """Execute a statement node"""
         
         # Function definition
         if node.type == "func_def":
-            env[node.name] = node
+            env.vars[node.name] = Function(node, env, self.find_local_names(node))
             return None
         
         # Assignment
         if node.type == "assign":
             value = self.evaluate(node.value, env)
-            env[node.name] = value
+            env.vars[node.name] = value
             return None
         
         # If statement
@@ -605,7 +722,7 @@ class PySquared:
         
         # Return statement
         if node.type == "return":
-            value = self.evaluate(node.value, env)
+            value = self.evaluate(node.value, env) if node.value is not None else None
             raise ReturnException(value)
         
         # Expression statement (like function call)
@@ -614,7 +731,7 @@ class PySquared:
         
         raise Exception(f"Unknown statement type: {node.type}")
     
-    def evaluate(self, node: Node, env: Dict[str, Any]) -> Any:
+    def evaluate(self, node: Node, env: Env) -> Any:
         """Evaluate an expression node and return its value"""
         
         # Number
@@ -631,9 +748,43 @@ class PySquared:
         
         # Identifier
         if node.type == "identifier":
-            if node.name not in env:
-                raise Exception(f"Undefined variable: {node.name} at line {node.line}")
-            return env[node.name]
+            return env.get(node.name, node.line)
+        
+        # Unary operation
+        if node.type == "unary":
+            value = self.evaluate(node.right, env)
+            
+            try:
+                if node.operator == "-":
+                    return -value
+                elif node.operator == "+":
+                    return +value
+            except TypeError:
+                raise Exception(f"Type mismatch for unary {node.operator} at line {node.line}")
+        
+        # Comparison, a < b < c means a < b and b < c
+        if node.type == "compare":
+            left = self.evaluate(node.args[0], env)
+            
+            for operator, arg in zip(node.value, node.args[1:]):
+                right = self.evaluate(arg, env)
+                
+                try:
+                    if operator.value == "==":
+                        result = left == right
+                    elif operator.value == "<":
+                        result = left < right
+                    else:
+                        result = left > right
+                except TypeError:
+                    raise Exception(f"Type mismatch for operator {operator.value} at line {operator.line}")
+                
+                # Stop at the first False, the rest is not evaluated
+                if not result:
+                    return False
+                left = right
+            
+            return True
         
         # Binary operation
         if node.type == "binop":
@@ -651,50 +802,34 @@ class PySquared:
                     if right == 0:
                         raise Exception(f"Division by zero at line {node.line}")
                     return left // right
-                elif node.operator == "==":
-                    return left == right
-                elif node.operator == "<":
-                    return left < right
-                elif node.operator == ">":
-                    return left > right
             except TypeError:
                 raise Exception(f"Type mismatch for operator {node.operator} at line {node.line}")
         
         # Function call
         if node.type == "call":
-            # Built-in print function
-            if node.name == "print":
-                if len(node.args) == 0:
-                    print()
-                else:
-                    values = [self.evaluate(arg, env) for arg in node.args]
-                    print(*values)
-                return None
-            
-            # User-defined function
-            if node.name not in env:
-                raise Exception(f"Undefined function: {node.name} at line {node.line}")
-            
-            # Check if identifier is not a function
-            func = env[node.name]
+            # Look up the function, then evaluate arguments
+            func = env.get(node.name, node.line)
+            args = [self.evaluate(arg, env) for arg in node.args]
 
-            if not func.type == "func_def":
+            # Built-in print function
+            if func is print:
+                return print(*args)
+
+            # User-defined function
+            if not isinstance(func, Function):
                 raise Exception(f"Cannot call {node.name}: not a function at line {node.line}")
-            
-            # Check argument count
-            if len(node.args) != len(func.params):
-                raise Exception(f"Function {node.name} expects {len(func.params)} arguments, got {len(node.args)} at line {node.line}")
-            
-            # Create new environment for function
-            local_env = env.copy()
-            
-            # Bind arguments to parameters
-            for param, arg in zip(func.params, node.args):
-                local_env[param] = self.evaluate(arg, env)
-            
+
+            params = func.node.params
+            if len(args) != len(params):
+                raise Exception(f"Function {node.name} expects {len(params)} arguments, got {len(args)} at line {node.line}")
+
+            # The parent is where the function was DEFINED, not where it was called
+            local_env = Env(func.env, func.local_names)
+            local_env.vars.update(zip(params, args))
+
             # Execute function body
             try:
-                for stmt in func.body:
+                for stmt in func.node.body:
                     self.execute(stmt, local_env)
                 # If no return statement, return None
                 return None
@@ -705,10 +840,12 @@ class PySquared:
 
 if __name__ == "__main__":
     import sys
+    import tokenize
 
     input_path = sys.argv[-1]
 
-    with open(input_path, "r") as f:
+    # Read the file with Python's own source encoding rules (UTF-8 by default)
+    with tokenize.open(input_path) as f:
         runtime = PySquared()
         tokens = runtime.tokenize(f.read())
         ast = runtime.parse(tokens)
